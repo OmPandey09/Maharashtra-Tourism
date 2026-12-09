@@ -214,7 +214,7 @@ export default function Footer() {
           }}
         >
           <p style={{ color: "#aebfb4", fontSize: "13px", margin: 0 }}>
-            © {new Date().getFullYear()} Maharashtra Tourism. All rights reserved.
+            © {new Date().getFullYear()} Maharashtra Tourism & Vizitorz. All rights reserved.
           </p>
 
           <button
