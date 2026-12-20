@@ -5,17 +5,24 @@ import dynamic from "next/dynamic";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import destinations from "../../data/destinations";
+import destinationDetails from "../../data/destinationDetails";
 import { useAuth } from "../../context/AuthContext";
 import {
   ORIGIN_CITIES,
   generateMultiDestinationTripPlan,
 } from "../../data/tripPlannerData";
 import BookingModal from "../../components/BookingModal";
+import {
+  cancelBookingById,
+  findConflictBookings,
+  getConflictMap,
+  getUserBookings,
+} from "../../utils/bookings";
 
 const TripRouteMap = dynamic(() => import("../../components/TripRouteMap"), {
   ssr: false,
   loading: () => (
-    <div className="flex h-[380px] items-center justify-center rounded-2xl border border-forest/15 bg-white/70 text-sm text-forest/70">
+    <div className="flex h-[400px] items-center justify-center rounded-2xl border border-forest/15 bg-white/70 text-sm text-forest/70">
       Loading multi-stop route map...
     </div>
   ),
@@ -32,6 +39,10 @@ function PlanMyTripContent() {
   const [confirmedSelection, setConfirmedSelection] = useState(false);
   const [showGrid, setShowGrid] = useState(true);
   const step2Ref = useRef(null);
+
+  // DB / fallback details keyed by slug for selected destinations
+  const [dbDetailsBySlug, setDbDetailsBySlug] = useState({});
+
   // Origin & trip preferences
   const [originMode, setOriginMode] = useState("city");
   const [selectedCityId, setSelectedCityId] = useState("mumbai");
@@ -41,17 +52,23 @@ function PlanMyTripContent() {
   const [days, setDays] = useState(2);
   const [roundTrip, setRoundTrip] = useState(true);
   const [autoOptimize, setAutoOptimize] = useState(true);
+  const [travelDate, setTravelDate] = useState(
+    new Date(Date.now() + 3 * 86400000).toISOString().split("T")[0],
+  );
+  const [travelTime, setTravelTime] = useState("07:00");
 
   // Generated plan & booking
   const [tripPlan, setTripPlan] = useState(null);
   const [activeModeId, setActiveModeId] = useState("roadways");
   const [bookingMode, setBookingMode] = useState(null);
   const [recentBookings, setRecentBookings] = useState([]);
+  const [copiedLink, setCopiedLink] = useState(false);
 
-  // Restore single or multiple destinations after returning from /login?redirect=...
+  // Restore single or multiple destinations from query params
   useEffect(() => {
     const multiParam = searchParams.get("destinations");
-    const singleParam = searchParams.get("destination");
+    const singleParam =
+      searchParams.get("destination") || searchParams.get("add");
     const rawList = multiParam
       ? multiParam.split(",")
       : singleParam
@@ -100,6 +117,8 @@ function PlanMyTripContent() {
         days: parsedDays,
         roundTrip: parsedRoundTrip,
         autoOptimize: false,
+        travelDate,
+        detailsBySlug: dbDetailsBySlug,
       });
       setTripPlan(plan);
       setShowGrid(false);
@@ -115,14 +134,84 @@ function PlanMyTripContent() {
     }
   }, [searchParams]);
 
+  // Fetch destination_details from PHP API with destinationDetails.js fallback
+  useEffect(() => {
+    if (selectedSlugs.length === 0) return;
+
+    let cancelled = false;
+
+    async function loadStopDetails() {
+      const entries = await Promise.all(
+        selectedSlugs.map(async (slug) => {
+          const fallback = destinationDetails[slug] ?? null;
+          try {
+            const res = await fetch(
+              `http://localhost:8080/vizitorz-api/destination.php?slug=${encodeURIComponent(
+                slug,
+              )}`,
+              { cache: "no-store" },
+            );
+            if (res.ok) {
+              const data = await res.json();
+              return [slug, { ...fallback, ...data, _source: "mysql" }];
+            }
+          } catch {
+            // Apache/PHP offline; fall back to local module
+          }
+          return [
+            slug,
+            fallback ? { ...fallback, _source: "local-fallback" } : null,
+          ];
+        }),
+      );
+
+      if (!cancelled) {
+        setDbDetailsBySlug((prev) => {
+          const next = { ...prev };
+          for (const [slug, info] of entries) {
+            if (info) next[slug] = info;
+          }
+          return next;
+        });
+      }
+    }
+
+    loadStopDetails();
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedSlugs]);
+
   useEffect(() => {
     if (!user) return;
+
     if (!searchParams.get("origin") && user.homeCity) {
       setSelectedCityId(user.homeCity);
     }
+
     if (!searchParams.get("mode") && user.preferredTransport) {
-      setActiveModeId(user?.preferredTransport || "roadways");
+      setActiveModeId(user.preferredTransport || "roadways");
     }
+
+    let active = true;
+
+    async function loadBookings() {
+      try {
+        const bookings = await getUserBookings();
+
+        if (active) {
+          setRecentBookings(bookings);
+        }
+      } catch (error) {
+        console.error("Unable to load bookings:", error.message);
+      }
+    }
+
+    loadBookings();
+
+    return () => {
+      active = false;
+    };
   }, [user, searchParams]);
 
   const categories = useMemo(
@@ -131,12 +220,14 @@ function PlanMyTripContent() {
   );
 
   const filteredDestinations = useMemo(() => {
+    const q = searchQuery.toLowerCase();
     return destinations.filter((d) => {
       const matchesCat =
         categoryFilter === "All" || d.category === categoryFilter;
       const matchesQuery =
-        d.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
-        d.description.toLowerCase().includes(searchQuery.toLowerCase());
+        d.name.toLowerCase().includes(q) ||
+        d.description.toLowerCase().includes(q) ||
+        (d.district || "").toLowerCase().includes(q);
       return matchesCat && matchesQuery;
     });
   }, [categoryFilter, searchQuery]);
@@ -148,6 +239,29 @@ function PlanMyTripContent() {
         .filter(Boolean),
     [selectedSlugs],
   );
+
+  const plannerConflicts = useMemo(
+    () => findConflictBookings(recentBookings, { travelDate, travelTime }),
+    [recentBookings, travelDate, travelTime],
+  );
+
+  const conflictMap = useMemo(
+    () => getConflictMap(recentBookings),
+    [recentBookings],
+  );
+
+  const handleCancelRecentBooking = async (bookingId) => {
+    if (!user?.email) return;
+
+    try {
+      await cancelBookingById(bookingId);
+
+      const bookings = await getUserBookings();
+      setRecentBookings(bookings);
+    } catch (error) {
+      alert(error.message || "Unable to cancel booking.");
+    }
+  };
 
   const toggleDestination = (slug) => {
     setTripPlan(null);
@@ -178,7 +292,6 @@ function PlanMyTripContent() {
     setConfirmedSelection(true);
     setShowGrid(false);
 
-    // Wait a tick for Step 2 to mount, then scroll it into view
     setTimeout(() => {
       step2Ref.current?.scrollIntoView({ behavior: "smooth", block: "start" });
     }, 60);
@@ -222,7 +335,7 @@ function PlanMyTripContent() {
       originMode === "gps" && gpsOrigin
         ? gpsOrigin
         : ORIGIN_CITIES.find((c) => c.id === selectedCityId) ||
-          ORIGIN_CITIES[0];
+        ORIGIN_CITIES[0];
 
     const plan = generateMultiDestinationTripPlan({
       origin,
@@ -231,18 +344,45 @@ function PlanMyTripContent() {
       days: Number(days),
       roundTrip,
       autoOptimize,
+      travelDate,
+      detailsBySlug: dbDetailsBySlug,
     });
 
     setTripPlan(plan);
-    setActiveModeId("roadways");
+    const preferred = activeModeId || user?.preferredTransport || "roadways";
+    const validMode = plan.modes.some((m) => m.id === preferred)
+      ? preferred
+      : "roadways";
+    setActiveModeId(validMode);
+  };
+
+  const handleCopyShareLink = () => {
+    if (typeof window === "undefined") return;
+    const params = new URLSearchParams({
+      destinations: selectedSlugs.join(","),
+      days: String(days),
+      travelers: String(travelers),
+      roundTrip: roundTrip ? "1" : "0",
+      origin: selectedCityId,
+      mode: activeModeId,
+      autoGenerate: "1",
+    });
+    const shareUrl = `${window.location.origin}/plan-my-trip?${params.toString()}`;
+    navigator.clipboard?.writeText(shareUrl);
+    setCopiedLink(true);
+    setTimeout(() => setCopiedLink(false), 2500);
   };
 
   const activeMode =
-    tripPlan?.modes.find((m) => m.id === activeModeId) || tripPlan?.modes[2];
+    tripPlan?.modes.find((m) => m.id === activeModeId) ||
+    tripPlan?.modes[tripPlan.modes.length - 1];
+
+  const hasAirwaysOption = Boolean(
+    tripPlan?.modes.some((m) => m.id === "airways"),
+  );
 
   return (
     <main className="min-h-screen bg-cream pb-20 text-[#17241f]">
-      {/* Hero Banner */}
       <section className="bg-forest py-12 text-white">
         <div className="mx-auto max-w-6xl px-6">
           <span className="inline-block rounded-full border border-white/30 bg-white/10 px-4 py-1 text-xs font-semibold uppercase tracking-widest text-leaf">
@@ -253,8 +393,8 @@ function PlanMyTripContent() {
           </h1>
           <p className="mt-3 max-w-2xl text-base text-white/80">
             Select one or multiple destinations, auto-optimize your stop order,
-            compare Airways, Railways & Roadways with leg-by-leg ETAs and food
-            stalls, and book via Vizitorz.
+            get a day-by-day sightseeing itinerary with season checks, and book
+            via Vizitorz.
           </p>
 
           <div className="mt-6 flex flex-wrap gap-3 text-xs font-semibold">
@@ -262,29 +402,26 @@ function PlanMyTripContent() {
               1. Pick 1+ Destinations ({selectedSlugs.length} selected)
             </span>
             <span
-              className={`rounded-full px-3.5 py-1.5 ${
-                confirmedSelection && user
-                  ? "bg-leaf text-forest"
-                  : "border border-white/25 bg-white/10 text-white/80"
-              }`}
+              className={`rounded-full px-3.5 py-1.5 ${confirmedSelection && user
+                ? "bg-leaf text-forest"
+                : "border border-white/25 bg-white/10 text-white/80"
+                }`}
             >
               2. Sign In & Starting Point
             </span>
             <span
-              className={`rounded-full px-3.5 py-1.5 ${
-                tripPlan
-                  ? "bg-leaf text-forest"
-                  : "border border-white/25 bg-white/10 text-white/80"
-              }`}
+              className={`rounded-full px-3.5 py-1.5 ${tripPlan
+                ? "bg-leaf text-forest"
+                : "border border-white/25 bg-white/10 text-white/80"
+                }`}
             >
-              3. Multi-Stop Routes, Food Stops & Booking
+              3. Day-by-Day Itinerary, Route & Booking
             </span>
           </div>
         </div>
       </section>
 
       <div className="mx-auto mt-10 max-w-6xl space-y-10 px-6">
-        {/* STEP 1: Multi-Select Destinations */}
         <section className="rounded-2xl border border-forest/15 bg-white p-6 shadow-sm">
           <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
             <div>
@@ -310,18 +447,16 @@ function PlanMyTripContent() {
               <button
                 key={cat}
                 onClick={() => setCategoryFilter(cat)}
-                className={`rounded-full px-3.5 py-1.5 text-xs font-semibold transition ${
-                  categoryFilter === cat
-                    ? "bg-forest text-white"
-                    : "border border-forest/20 bg-cream text-forest hover:bg-forest/10"
-                }`}
+                className={`rounded-full px-3.5 py-1.5 text-xs font-semibold transition ${categoryFilter === cat
+                  ? "bg-forest text-white"
+                  : "border border-forest/20 bg-cream text-forest hover:bg-forest/10"
+                  }`}
               >
                 {cat}
               </button>
             ))}
           </div>
 
-          {/* Selected Stops Tray */}
           {selectedDestinations.length > 0 && (
             <div className="mt-5 rounded-2xl border border-forest/20 bg-cream/80 p-4">
               <div className="flex flex-wrap items-center justify-between gap-2">
@@ -405,11 +540,42 @@ function PlanMyTripContent() {
                   </div>
                 ))}
               </div>
+
+              <div className="mt-4 grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
+                {selectedDestinations.map((dest) => {
+                  const info = dbDetailsBySlug[dest.slug];
+                  if (!info) return null;
+                  return (
+                    <div
+                      key={`db-${dest.slug}`}
+                      className="rounded-xl border border-forest/15 bg-white p-3 text-xs text-forest"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-bold">{dest.name}</span>
+                        <span className="text-[11px] text-forest/65">
+                          {dest.district || "Maharashtra"}
+                        </span>
+                      </div>
+                      <p className="mt-1 text-forest/80">
+                        <strong>Best Time:</strong> {info.bestTime} ·{" "}
+                        <strong>Duration:</strong> {info.duration}
+                      </p>
+                      <p className="mt-0.5 text-forest/80">
+                        <strong>Est. Budget:</strong> {info.budget}
+                      </p>
+                      {Array.isArray(info.highlights) &&
+                        info.highlights.length > 0 && (
+                          <p className="mt-1 line-clamp-1 text-[11px] text-forest/70">
+                            {info.highlights.slice(0, 3).join(" · ")}
+                          </p>
+                        )}
+                    </div>
+                  );
+                })}
+              </div>
             </div>
           )}
 
-          {/* Destination Cards Grid */}
-          {/* Destination Cards Grid */}
           {showGrid && (
             <div className="mt-6 grid max-h-[420px] grid-cols-1 gap-4 overflow-y-auto pr-1 sm:grid-cols-2 lg:grid-cols-4">
               {filteredDestinations.map((dest) => {
@@ -421,11 +587,10 @@ function PlanMyTripContent() {
                     key={dest.slug}
                     type="button"
                     onClick={() => toggleDestination(dest.slug)}
-                    className={`group relative flex flex-col overflow-hidden rounded-2xl border text-left transition ${
-                      isSelected
-                        ? "border-forest bg-leaf/25 ring-2 ring-forest"
-                        : "border-forest/15 bg-cream/60 hover:border-forest/40"
-                    }`}
+                    className={`group relative flex flex-col overflow-hidden rounded-2xl border text-left transition ${isSelected
+                      ? "border-forest bg-leaf/25 ring-2 ring-forest"
+                      : "border-forest/15 bg-cream/60 hover:border-forest/40"
+                      }`}
                   >
                     {isSelected && (
                       <span className="absolute right-2.5 top-2.5 z-10 rounded-full bg-forest px-2.5 py-0.5 text-xs font-bold text-leaf shadow">
@@ -455,9 +620,6 @@ function PlanMyTripContent() {
           )}
         </section>
 
-        {/* STEP 2A: Login Gate if not signed in */}
-        {/* STEP 2A: Login Gate if not signed in */}
-        {/* STEP 2A: Login Gate if not signed in */}
         {confirmedSelection &&
           selectedDestinations.length > 0 &&
           !loading &&
@@ -493,7 +655,9 @@ function PlanMyTripContent() {
                     Log in to Continue
                   </button>
                   <Link
-                    href="/register"
+                    href={`/register?redirect=${encodeURIComponent(
+                      `/plan-my-trip?destinations=${selectedSlugs.join(",")}`,
+                    )}`}
                     className="whitespace-nowrap rounded-full border border-white/35 bg-white/10 px-5 py-2.5 text-sm font-semibold text-white transition hover:bg-white/20"
                   >
                     Register
@@ -503,9 +667,6 @@ function PlanMyTripContent() {
             </section>
           )}
 
-        {/* STEP 2B: Starting Location & Trip Settings */}
-        {/* STEP 2B: Starting Location & Trip Settings */}
-        {/* STEP 2B: Starting Location & Trip Settings */}
         {confirmedSelection && selectedDestinations.length > 0 && user && (
           <section
             ref={step2Ref}
@@ -526,18 +687,16 @@ function PlanMyTripContent() {
               <button
                 type="button"
                 onClick={handleDetectLocation}
-                className={`rounded-2xl border p-4 text-left transition ${
-                  originMode === "gps"
-                    ? "border-forest bg-leaf/25 ring-2 ring-forest"
-                    : "border-forest/20 bg-cream/60 hover:border-forest/40"
-                }`}
+                className={`rounded-2xl border p-4 text-left transition ${originMode === "gps"
+                  ? "border-forest bg-leaf/25 ring-2 ring-forest"
+                  : "border-forest/20 bg-cream/60 hover:border-forest/40"
+                  }`}
               >
                 <p className="font-display text-lg font-bold text-forest">
                   Use My Current Location
                 </p>
                 <p className="mt-1 text-xs text-forest/75">
-                  Uses browser GPS to calculate multi-leg distances, ETAs, and
-                  food stops.
+                  Uses browser GPS to calculate multi-leg distances and ETAs.
                 </p>
                 {gpsStatus && (
                   <p className="mt-2 text-xs font-semibold text-forest">
@@ -548,11 +707,10 @@ function PlanMyTripContent() {
 
               <div
                 onClick={() => setOriginMode("city")}
-                className={`cursor-pointer rounded-2xl border p-4 transition ${
-                  originMode === "city"
-                    ? "border-forest bg-leaf/25 ring-2 ring-forest"
-                    : "border-forest/20 bg-cream/60 hover:border-forest/40"
-                }`}
+                className={`cursor-pointer rounded-2xl border p-4 transition ${originMode === "city"
+                  ? "border-forest bg-leaf/25 ring-2 ring-forest"
+                  : "border-forest/20 bg-cream/60 hover:border-forest/40"
+                  }`}
               >
                 <p className="font-display text-lg font-bold text-forest">
                   Select a Starting City
@@ -638,6 +796,48 @@ function PlanMyTripContent() {
               </div>
             </div>
 
+            <div className="mt-4 grid grid-cols-1 gap-4 sm:grid-cols-2">
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-forest">
+                  Planned Departure Date
+                </label>
+                <input
+                  type="date"
+                  min={new Date().toISOString().split("T")[0]}
+                  value={travelDate}
+                  onChange={(e) => setTravelDate(e.target.value)}
+                  className="w-full rounded-xl border border-forest/25 bg-cream px-3 py-2 text-sm text-forest"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-forest">
+                  Planned Departure Time
+                </label>
+                <input
+                  type="time"
+                  value={travelTime}
+                  onChange={(e) => setTravelTime(e.target.value)}
+                  className="w-full rounded-xl border border-forest/25 bg-cream px-3 py-2 text-sm text-forest"
+                />
+              </div>
+            </div>
+
+            {plannerConflicts.length > 0 && (
+              <div className="mt-4 rounded-xl border border-amber-300 bg-amber-50 p-3.5 text-xs text-amber-950">
+                <p className="font-bold">
+                  ⚠️ Schedule Conflict: You already have a trip on {travelDate}{" "}
+                  at {travelTime}
+                </p>
+                <p className="mt-1 text-amber-900">
+                  Conflicts with:{" "}
+                  {plannerConflicts
+                    .map((c) => `${c.id} (${c.from} → ${c.to})`)
+                    .join(", ")}
+                  . Choose a different date or time to avoid overlap.
+                </p>
+              </div>
+            )}
+
             <button
               type="button"
               onClick={handleGenerateTrip}
@@ -648,45 +848,89 @@ function PlanMyTripContent() {
           </section>
         )}
 
-        {/* STEP 3: Generated Multi-Stop Plan */}
         {tripPlan && (
           <div className="space-y-8">
-            {/* 3A. Airways, Railways, Roadways Cards */}
+            {/* Season & Weather Fit Banner */}
+            {tripPlan.seasonFit && (
+              <section
+                className={`rounded-2xl border p-5 shadow-sm ${tripPlan.seasonFit.overall === "ideal"
+                  ? "border-forest/20 bg-leaf/25"
+                  : "border-amber-300 bg-amber-50"
+                  }`}
+              >
+                <div className="flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
+                  <div>
+                    <h3 className="font-display text-lg font-bold text-forest">
+                      {tripPlan.seasonFit.overall === "ideal"
+                        ? `Ideal Travel Window (${tripPlan.seasonFit.monthName})`
+                        : `Seasonal Advisory for ${tripPlan.seasonFit.monthName}`}
+                    </h3>
+                    <ul className="mt-1.5 space-y-1 text-xs text-forest/85">
+                      {tripPlan.seasonFit.stopNotes.map((s) => (
+                        <li key={s.slug}>
+                          <strong>{s.name}:</strong> {s.note}
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+
+                  <div className="flex flex-wrap gap-2">
+                    <a
+                      href={tripPlan.googleMapsUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="rounded-full bg-forest px-4 py-2 text-xs font-semibold text-white transition hover:bg-forest/90"
+                    >
+                      Open Route in Google Maps ↗
+                    </a>
+                    <button
+                      type="button"
+                      onClick={handleCopyShareLink}
+                      className="rounded-full border border-forest/30 bg-white px-4 py-2 text-xs font-semibold text-forest transition hover:bg-forest/5"
+                    >
+                      {copiedLink ? "Link Copied ✓" : "Share Trip Link"}
+                    </button>
+                  </div>
+                </div>
+              </section>
+            )}
+
             <section>
               <h2 className="font-display text-2xl font-bold text-forest">
                 Travel Modes & ETAs ({tripPlan.origin.name} →{" "}
                 {tripPlan.stopNamesChain})
               </h2>
               <p className="mt-1 text-sm text-forest/75">
-                Compare Airways, Railways, and Roadways across your entire
-                multi-stop itinerary.
+                {hasAirwaysOption
+                  ? "Compare Airways, Railways, and Roadways across your entire multi-stop itinerary."
+                  : "Compare practical ground travel modes across your route."}
               </p>
 
-              <div className="mt-5 grid grid-cols-1 gap-5 lg:grid-cols-3">
+              <div
+                className={`mt-5 grid grid-cols-1 gap-5 ${tripPlan.modes.length >= 3
+                  ? "lg:grid-cols-3"
+                  : tripPlan.modes.length === 2
+                    ? "lg:grid-cols-2"
+                    : "lg:grid-cols-1"
+                  }`}
+              >
                 {tripPlan.modes.map((mode) => {
                   const isActive = activeModeId === mode.id;
                   return (
                     <div
                       key={mode.id}
                       onClick={() => setActiveModeId(mode.id)}
-                      className={`flex cursor-pointer flex-col justify-between rounded-2xl border p-5 transition ${
-                        isActive
-                          ? "border-forest bg-white shadow-md ring-2 ring-forest"
-                          : "border-forest/15 bg-white/80 hover:border-forest/40"
-                      }`}
+                      className={`flex cursor-pointer flex-col justify-between rounded-2xl border p-5 transition ${isActive
+                        ? "border-forest bg-white shadow-md ring-2 ring-forest"
+                        : "border-forest/15 bg-white/80 hover:border-forest/40"
+                        }`}
                     >
                       <div>
                         <div className="flex items-center justify-between gap-2">
                           <h3 className="font-display text-xl font-bold text-forest">
                             {mode.title}
                           </h3>
-                          <span
-                            className={`rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
-                              mode.practical
-                                ? "bg-leaf text-forest"
-                                : "bg-amber-100 text-amber-900"
-                            }`}
-                          >
+                          <span className="rounded-full bg-leaf px-2.5 py-0.5 text-[11px] font-semibold text-forest">
                             {mode.badge}
                           </span>
                         </div>
@@ -731,7 +975,71 @@ function PlanMyTripContent() {
               </div>
             </section>
 
-            {/* 3B. Leg-by-Leg Itinerary Breakdown */}
+            {/* Day-by-Day Sightseeing Itinerary */}
+            {tripPlan.dayByDay && tripPlan.dayByDay.length > 0 && (
+              <section
+                id="day-itinerary"
+                className="scroll-mt-6 rounded-2xl border border-forest/15 bg-white p-6 shadow-sm"
+              >
+                <h3 className="font-display text-xl font-bold text-forest">
+                  Day-by-Day Sightseeing Itinerary ({tripPlan.days} Day
+                  {tripPlan.days > 1 ? "s" : ""})
+                </h3>
+                <p className="mt-1 text-xs text-forest/75">
+                  Built from destination highlights and recommended visit
+                  durations in Vizitorz DB.
+                </p>
+
+                <div className="mt-4 grid grid-cols-1 gap-4 md:grid-cols-2">
+                  {tripPlan.dayByDay.map((dayPlan) => (
+                    <div
+                      key={`day-${dayPlan.day}`}
+                      className="rounded-xl border border-forest/15 bg-cream/60 p-4 text-xs"
+                    >
+                      <span className="inline-block rounded-full bg-forest px-2.5 py-0.5 font-semibold text-leaf">
+                        {dayPlan.title}
+                      </span>
+
+                      <div className="mt-3 space-y-2.5">
+                        {dayPlan.activities.map((act) => (
+                          <div
+                            key={`${dayPlan.day}-${act.slug}`}
+                            className="rounded-lg border border-forest/10 bg-white p-3"
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="font-bold text-forest">
+                                {act.name}
+                              </span>
+                              <span className="text-[11px] text-forest/70">
+                                {act.duration}
+                              </span>
+                            </div>
+                            {act.travelLeg && (
+                              <p className="mt-0.5 text-[11px] text-forest/75">
+                                Drive: {act.travelLeg}
+                              </p>
+                            )}
+                            {act.highlights.length > 0 && (
+                              <p className="mt-1 text-forest/85">
+                                <strong>Key Highlights:</strong>{" "}
+                                {act.highlights.join(" · ")}
+                              </p>
+                            )}
+                          </div>
+                        ))}
+                      </div>
+
+                      {dayPlan.returnInfo && (
+                        <p className="mt-3 rounded-lg bg-forest/10 px-3 py-2 font-semibold text-forest">
+                          {dayPlan.returnInfo}
+                        </p>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              </section>
+            )}
+
             <section
               id="route-schedule"
               className="scroll-mt-6 rounded-2xl border border-forest/15 bg-white p-6 shadow-sm"
@@ -741,93 +1049,70 @@ function PlanMyTripContent() {
                 {tripPlan.allLegs.length > 1 ? "s" : ""})
               </h3>
               <div className="mt-4 grid grid-cols-1 gap-3 md:grid-cols-2 lg:grid-cols-3">
-                {tripPlan.allLegs.map((leg) => (
-                  <div
-                    key={`${leg.legNumber}-${leg.toName}`}
-                    className="rounded-xl border border-forest/15 bg-cream/60 p-4 text-xs"
-                  >
-                    <div className="flex items-center justify-between">
-                      <span className="rounded-full bg-forest px-2.5 py-0.5 font-semibold text-leaf">
-                        {leg.isReturnLeg
-                          ? "Return Leg"
-                          : `Leg ${leg.legNumber} (Day ${leg.legNumber})`}
-                      </span>
-                      <span className="font-bold text-forest">
-                        {leg.roadEta}
-                      </span>
-                    </div>
-                    <p className="mt-2 text-sm font-bold text-forest">
-                      {leg.fromName} → {leg.toName}
-                    </p>
-                    <p className="mt-1 text-forest/75">
-                      Road: {leg.roadKm} km · Rail approx: {leg.railKm} km
-                    </p>
-                    {leg.foodStops.length > 0 && (
-                      <p className="mt-1.5 text-forest/80">
-                        <strong>Food Stops:</strong>{" "}
-                        {leg.foodStops.map((s) => s.name).join(", ")}
-                      </p>
-                    )}
-                  </div>
-                ))}
-              </div>
-            </section>
-
-            {/* 3C. Multi-Stop Map & En-Route Food Stalls */}
-            <section
-              id="route-map"
-              className="scroll-mt-6 grid grid-cols-1 gap-6 lg:grid-cols-5"
-            >
-              <div className="rounded-2xl border border-forest/15 bg-white p-5 shadow-sm lg:col-span-3">
-                <h3 className="font-display text-xl font-bold text-forest">
-                  Multi-Stop Route & Food-Stop Map ({activeMode?.title})
-                </h3>
-                <p className="mb-4 mt-1 text-xs text-forest/75">
-                  Numbered green pins show your destination order; orange pins
-                  show lunch & snack stalls on each leg.
-                </p>
-                <TripRouteMap tripPlan={tripPlan} selectedMode={activeModeId} />
-              </div>
-
-              <div className="rounded-2xl border border-forest/15 bg-white p-5 shadow-sm lg:col-span-2">
-                <h3 className="font-display text-xl font-bold text-forest">
-                  En-Route Lunch & Food Stalls
-                </h3>
-                <p className="mt-1 text-xs text-forest/75">
-                  Grouped by travel leg across all{" "}
-                  {tripPlan.destinations.length} stop
-                  {tripPlan.destinations.length > 1 ? "s" : ""}.
-                </p>
-
-                <ol className="mt-4 max-h-[360px] space-y-3 overflow-y-auto pr-1">
-                  {tripPlan.foodStopMarkers.map((stop, idx) => (
-                    <li
-                      key={`${stop.legIndex}-${stop.name}`}
-                      className="rounded-xl border border-forest/15 bg-cream/70 p-3.5"
+                {tripPlan.allLegs.map((leg) => {
+                  const stopInfo = leg.toSlug
+                    ? dbDetailsBySlug[leg.toSlug]
+                    : null;
+                  return (
+                    <div
+                      key={`${leg.legNumber}-${leg.toName}`}
+                      className="rounded-xl border border-forest/15 bg-cream/60 p-4 text-xs"
                     >
-                      <div className="flex items-start justify-between gap-2">
-                        <span className="font-semibold text-forest">
-                          {idx + 1}. {stop.name}
+                      <div className="flex items-center justify-between">
+                        <span className="rounded-full bg-forest px-2.5 py-0.5 font-semibold text-leaf">
+                          {leg.isReturnLeg
+                            ? "Return Leg"
+                            : `Leg ${leg.legNumber}`}
                         </span>
-                        <span className="whitespace-nowrap rounded-full bg-forest px-2.5 py-0.5 text-[11px] font-semibold text-leaf">
-                          ~₹{stop.avgCost}/person
+                        <span className="font-bold text-forest">
+                          {leg.roadEta}
                         </span>
                       </div>
-                      <p className="mt-1 text-[11px] font-semibold text-forest/70">
-                        Leg {stop.legIndex}: {stop.legLabel} · ~
-                        {stop.approxKmFromLegStart} km into leg
+                      <p className="mt-2 text-sm font-bold text-forest">
+                        {leg.fromName} → {leg.toName}
                       </p>
-                      <p className="mt-1 text-xs text-forest/80">
-                        <strong>Must try:</strong> {stop.specialty} ({stop.note}
-                        )
+                      <p className="mt-1 text-forest/75">
+                        Road: {leg.roadKm} km · Rail approx: {leg.railKm} km
                       </p>
-                    </li>
-                  ))}
-                </ol>
+                      {stopInfo && (
+                        <p className="mt-1 text-forest/75">
+                          <strong>Best Time:</strong> {stopInfo.bestTime} ·{" "}
+                          <strong>Budget:</strong> {stopInfo.budget}
+                        </p>
+                      )}
+                    </div>
+                  );
+                })}
               </div>
             </section>
 
-            {/* 3D. Itemized Price Breakdown */}
+            {/* Full-Width Multi-Stop Route Map */}
+            <section
+              id="route-map"
+              className="scroll-mt-6 rounded-2xl border border-forest/15 bg-white p-5 shadow-sm"
+            >
+              <div className="mb-4 flex flex-col justify-between gap-2 sm:flex-row sm:items-center">
+                <div>
+                  <h3 className="font-display text-xl font-bold text-forest">
+                    Multi-Stop Route Map ({activeMode?.title})
+                  </h3>
+                  <p className="mt-0.5 text-xs text-forest/75">
+                    Numbered pins show your optimized stop sequence from{" "}
+                    {tripPlan.origin.name}.
+                  </p>
+                </div>
+                <a
+                  href={tripPlan.googleMapsUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="self-start rounded-full border border-forest/25 bg-cream px-4 py-1.5 text-xs font-semibold text-forest transition hover:bg-forest hover:text-white"
+                >
+                  Open Turn-by-Turn in Google Maps ↗
+                </a>
+              </div>
+              <TripRouteMap tripPlan={tripPlan} selectedMode={activeModeId} />
+            </section>
+
             {activeMode && (
               <section
                 id="cost-breakdown"
@@ -896,35 +1181,82 @@ function PlanMyTripContent() {
           </div>
         )}
 
-        {/* Saved Vizitorz Bookings */}
         {user && recentBookings.length > 0 && (
           <section className="rounded-2xl border border-forest/15 bg-white p-6 shadow-sm">
             <h3 className="font-display text-xl font-bold text-forest">
               Your Recent Vizitorz Transport Bookings
             </h3>
             <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
-              {recentBookings.slice(0, 6).map((b) => (
-                <div
-                  key={b.id}
-                  className="rounded-xl border border-forest/15 bg-cream/60 p-4 text-xs"
-                >
-                  <div className="flex items-center justify-between">
-                    <span className="font-bold text-forest">{b.id}</span>
-                    <span className="rounded-full bg-leaf px-2 py-0.5 font-semibold text-forest">
-                      {b.mode}
-                    </span>
+              {recentBookings.slice(0, 6).map((b) => {
+                const isCancelled = b.status === "cancelled";
+                const hasTripConflict =
+                  !isCancelled &&
+                  (conflictMap.has(b.id) || b.bookedWithConflict);
+
+                return (
+                  <div
+                    key={b.id}
+                    className={`rounded-xl border p-4 text-xs ${isCancelled
+                      ? "border-red-200 bg-red-50/50 opacity-80"
+                      : hasTripConflict
+                        ? "border-amber-300 bg-amber-50/60"
+                        : "border-forest/15 bg-cream/60"
+                      }`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-bold text-forest">{b.id}</span>
+                      <div className="flex items-center gap-1.5">
+                        {hasTripConflict && (
+                          <span
+                            className="rounded-full bg-amber-200 px-2 py-0.5 text-[10px] font-bold text-amber-950"
+                            title="Overlaps with another active booking at the same date & time"
+                          >
+                            ⚠️ Conflict
+                          </span>
+                        )}
+                        <span
+                          className={`rounded-full px-2 py-0.5 font-semibold ${isCancelled
+                            ? "bg-red-100 text-red-800"
+                            : "bg-leaf text-forest"
+                            }`}
+                        >
+                          {isCancelled ? "Cancelled" : b.mode}
+                        </span>
+                      </div>
+                    </div>
+
+                    <p className="mt-1.5 font-semibold text-forest">
+                      {b.from} → {b.to}
+                    </p>
+                    <p className="mt-1 text-forest/75">
+                      {b.travelDate} at {b.travelTime || "07:00"} ·{" "}
+                      {b.travelers} Traveler(s) · {b.tier}
+                    </p>
+                    {b.bookedFor === "other" && b.passengerName && (
+                      <p className="mt-0.5 text-[11px] font-medium text-forest/80">
+                        For: {b.passengerName}
+                        {b.guestDetails?.relation
+                          ? ` (${b.guestDetails.relation})`
+                          : ""}
+                      </p>
+                    )}
+                    <div className="mt-2 flex items-center justify-between">
+                      <span className="font-bold text-forest">
+                        ₹{Number(b.amountPaid || 0).toLocaleString("en-IN")}
+                      </span>
+                      {!isCancelled && (
+                        <button
+                          type="button"
+                          onClick={() => handleCancelRecentBooking(b.id)}
+                          className="rounded-full border border-red-300 bg-white px-2.5 py-0.5 text-[11px] font-semibold text-red-700 transition hover:bg-red-50"
+                        >
+                          Cancel
+                        </button>
+                      )}
+                    </div>
                   </div>
-                  <p className="mt-1.5 font-semibold text-forest">
-                    {b.from} → {b.to}
-                  </p>
-                  <p className="mt-1 text-forest/75">
-                    {b.travelDate} · {b.travelers} Traveler(s) · {b.tier}
-                  </p>
-                  <p className="mt-1 font-bold text-forest">
-                    ₹{b.amountPaid.toLocaleString("en-IN")}
-                  </p>
-                </div>
-              ))}
+                );
+              })}
             </div>
           </section>
         )}
@@ -936,9 +1268,12 @@ function PlanMyTripContent() {
         user={user}
         tripPlan={tripPlan}
         mode={bookingMode}
-        onBooked={(newBooking) =>
-          setRecentBookings((prev) => [newBooking, ...prev])
-        }
+        initialDate={travelDate}
+        initialTime={travelTime}
+        onBooked={async () => {
+          const bookings = await getUserBookings();
+          setRecentBookings(bookings);
+        }}
       />
     </main>
   );

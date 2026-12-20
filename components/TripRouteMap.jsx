@@ -2,7 +2,7 @@
 
 import { useEffect, useRef } from "react";
 import L from "leaflet";
-import { DESTINATION_TRIP_META } from "../data/tripPlannerData";
+import { getDestinationTripMeta } from "../data/tripPlannerData";
 
 export default function TripRouteMap({ tripPlan, selectedMode }) {
   const containerRef = useRef(null);
@@ -40,25 +40,8 @@ export default function TripRouteMap({ tripPlan, selectedMode }) {
 
     const outboundCoords = [startPoint];
 
-    // Plot numbered destinations and food stops per leg
-    tripPlan.legs.forEach((leg, idx) => {
-      leg.foodStops.forEach((stop) => {
-        const stopPt = [stop.lat, stop.lng];
-        if (selectedMode !== "airways") outboundCoords.push(stopPt);
-
-        L.marker(stopPt, { icon: createBadge("Food Stop", "#d97706", "#ffffff") })
-          .addTo(map)
-          .bindPopup(
-            `<div style="min-width:180px">
-              <strong>${stop.name}</strong><br/>
-              <span style="font-size:12px;color:#555">Leg ${leg.legNumber}: ${stop.legLabel}</span><br/>
-              <span style="font-size:12px"><strong>Try:</strong> ${stop.specialty}</span><br/>
-              <span style="font-size:12px"><strong>Avg:</strong> ₹${stop.avgCost}/person</span>
-            </div>`
-          );
-      });
-
-      const meta = DESTINATION_TRIP_META[leg.toSlug];
+    (tripPlan.legs || []).forEach((leg, idx) => {
+      const meta = getDestinationTripMeta(leg.toSlug);
       if (meta) {
         const destPt = [meta.lat, meta.lng];
         outboundCoords.push(destPt);
@@ -84,7 +67,6 @@ export default function TripRouteMap({ tripPlan, selectedMode }) {
     const mainLine = L.polyline(outboundCoords, lineStyle).addTo(map);
     let bounds = mainLine.getBounds();
 
-    // Dashed return leg back to origin if round trip
     if (tripPlan.roundTrip && outboundCoords.length > 1) {
       const returnLine = L.polyline(
         [outboundCoords[outboundCoords.length - 1], startPoint],

@@ -1,6 +1,8 @@
 "use client";
 
 import Link from "next/link";
+import { useEffect, useState } from "react";
+import { useAuth } from "../context/AuthContext";
 
 const popularDestinations = [
   { name: "Ellora Caves", slug: "ellora-caves" },
@@ -12,12 +14,21 @@ const popularDestinations = [
 ];
 
 const categories = [
-  "Heritage",
-  "Hill station",
-  "Spiritual",
-  "Coast",
-  "Nature",
-  "Waterfall",
+  { label: "Forts", value: "Forts" },
+  { label: "Caves", value: "Caves" },
+  { label: "Heritage", value: "Heritage" },
+  { label: "Wildlife", value: "Wildlife" },
+  { label: "Hill Stations", value: "Hill Stations" },
+  { label: "Festivals", value: "Festivals" },
+  { label: "Culture", value: "Culture" },
+  { label: "Food", value: "Food" },
+  { label: "Spiritual", value: "Spiritual" },
+  { label: "Big Cities", value: "Big Cities" },
+  { label: "Lakes", value: "Lakes", hi: "झीलें", mr: "तलाव" },
+  { label: "Beaches", value: "Beaches" },
+  { label: "Nature", value: "Nature" },
+  { label: "Coastal Town", value: "Coastal Town" },
+  { label: "Museums", value: "Museums" },
 ];
 
 const linkStyle = {
@@ -59,6 +70,32 @@ const faqs = [
 ];
 
 export default function Footer() {
+  const [lang, setLang] = useState("en");
+  const { user } = useAuth();
+
+  useEffect(() => {
+    const syncLang = () => {
+      const current = user
+        ? user.language || "en"
+        : localStorage.getItem("vizitorz_lang") ||
+          document.documentElement.lang ||
+          "en";
+
+      setLang(current);
+    };
+
+    syncLang();
+
+    const observer = new MutationObserver(syncLang);
+
+    observer.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ["lang"],
+    });
+
+    return () => observer.disconnect();
+  }, [user?.id, user?.language]);
+
   return (
     <footer
       style={{
@@ -166,7 +203,7 @@ export default function Footer() {
 
             <Link href="/" style={linkStyle}>Home</Link>
             <Link href="/destinations" style={linkStyle}>All Destinations</Link>
-            <Link href="/#map" style={linkStyle}>Explore Map</Link>
+            <Link href="/#maharashtra-map" style={linkStyle}>Explore Map</Link>
           </div>
 
           {/* POPULAR DESTINATIONS */}
@@ -187,17 +224,41 @@ export default function Footer() {
           {/* EXPLORE CATEGORIES */}
           <div>
             <h3 style={headingStyle}>Explore Categories</h3>
+            <div className="grid grid-cols-2 gap-x-4">
 
-            {categories.map((category) => (
-              <Link
-                key={category}
-                href={`/destinations?category=${encodeURIComponent(category)}`}
-                style={linkStyle}
-              >
-                {category}
-              </Link>
-            ))}
+
+              {categories.map((category) => {
+                const customLabel = lang !== "en" ? category[lang] : null;
+                return (
+                  <Link
+                    key={category.value}
+                    href={`/destinations?category=${encodeURIComponent(category.value)}#destination-results`}
+                    style={linkStyle}
+                  >
+                    {customLabel ? (
+                      <span translate="no" className="notranslate">
+                        {customLabel}
+                      </span>
+                    ) : (
+                      category.label
+                    )}
+                  </Link>
+                );
+              })}
+            </div>
           </div>
+        </div>
+
+        <div>
+          <h3 style={headingStyle}>
+            legal
+          </h3>
+          <Link href="/terms-and-conditions" style={linkStyle}>
+            Terms & Conditions
+          </Link>
+          <Link href="/privacy-policy" style={linkStyle}>
+            Privacy Policy
+          </Link>
         </div>
 
         {/* COPYRIGHT */}
@@ -214,7 +275,7 @@ export default function Footer() {
           }}
         >
           <p style={{ color: "#aebfb4", fontSize: "13px", margin: 0 }}>
-            © {new Date().getFullYear()} Maharashtra Tourism & Vizitorz. All rights reserved.
+            © {new Date().getFullYear()} Maharashtra Tourism. All rights reserved.
           </p>
 
           <button

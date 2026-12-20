@@ -22,25 +22,90 @@ body {
   color: #16372f;
 }
 
+/* Hero Background */
+/* Hero Video Background */
 .hero-backdrop {
-  background-image:
-    linear-gradient(90deg, rgba(10, 28, 22, 0.88) 0%, rgba(10, 28, 22, 0.58) 45%, rgba(10, 28, 22, 0.08) 100%),
-    url("/images/FirstPageSceneryImage.jpg.jpeg");
-  background-position: center;
-  background-repeat: no-repeat;
-  background-size: cover;
+  position: relative;
+  background: #0a1c16;
+  isolation: isolate;
 }
 
-@media (max-width: 640px) {
-  .hero-backdrop {
-    background-position: 58% center;
-  }
+.hero-video-overlay {
+  background: linear-gradient(
+    90deg,
+    rgba(10, 28, 22, 0.78) 0%,
+    rgba(10, 28, 22, 0.48) 45%,
+    rgba(10, 28, 22, 0.20) 100%
+  );
 }
+
+/* Hide Scrollbar */
 .hide-scrollbar {
-  scrollbar-width: none; /* Firefox */
-  -ms-overflow-style: none; /* Internet Explorer */
+  scrollbar-width: none;
+  -ms-overflow-style: none;
 }
 
 .hide-scrollbar::-webkit-scrollbar {
-  display: none; /* Chrome, Safari */
+  display: none;
+}
+
+/* Leaflet Map */
+.leaflet-container {
+  width: 100%;
+  height: 100%;
+  background: #e8e6df;
+  overflow: hidden;
+  cursor: grab;
+}
+
+.leaflet-container:active {
+  cursor: grabbing;
+}
+
+/* Leaflet Tiles */
+.leaflet-container img.leaflet-tile {
+  max-width: none !important;
+  max-height: none !important;
+}
+
+.leaflet-container .leaflet-tile {
+  visibility: visible;
+}
+html {
+  scroll-behavior: auto;
+}
+/* Hide Google Translate default banner & tooltip */
+.goog-te-banner-frame.skiptranslate,
+iframe.goog-te-banner-frame,
+iframe.VIpgJd-ZVi9od-ORHb-OEVmcd,
+.VIpgJd-ZVi9od-ORHb-OEVmcd,
+#goog-gt-tt,
+.goog-te-balloon-frame {
+  display: none !important;
+  visibility: hidden !important;
+}
+
+body {
+  top: 0 !important;
+  position: static !important;
+}
+
+.goog-text-highlight {
+  background: transparent !important;
+  box-shadow: none !important;
+}
+/* Remove Google Translate hover highlight and tooltip */
+.goog-text-highlight,
+.VIpgJd-yAWNEb-VIpgJd-fmcmS-sn54Q,
+.VIpgJd-yAWNEb-VIpgJd-fmcmS-sn54Q:hover,
+font.VIpgJd-yAWNEb-VIpgJd-fmcmS-sn54Q {
+  background: transparent !important;
+  background-color: transparent !important;
+  box-shadow: none !important;
+  color: inherit !important;
+}
+
+.VIpgJd-yAWNEb-L7lbkb,
+#goog-gt-vt {
+  display: none !important;
 }
