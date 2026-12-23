@@ -3,7 +3,7 @@
 -- https://www.phpmyadmin.net/
 --
 -- Host: 127.0.0.1:3307
--- Generation Time: Dec 19, 2026 at 11:27 AM
+-- Generation Time: Dec 21, 2026 at 11:06 AM
 -- Server version: 10.11.19-MariaDB
 -- PHP Version: 8.5.13
 
@@ -89,6 +89,28 @@ CREATE TABLE `checklist_items` (
   `created_at` timestamp NULL DEFAULT current_timestamp(),
   `updated_at` timestamp NULL DEFAULT current_timestamp() ON UPDATE current_timestamp()
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- --------------------------------------------------------
+
+--
+-- Table structure for table `destinations`
+--
+
+CREATE TABLE `destinations` (
+  `id` int(11) NOT NULL,
+  `slug` varchar(190) NOT NULL,
+  `name` varchar(255) NOT NULL,
+  `district` varchar(150) DEFAULT NULL,
+  `category` varchar(100) DEFAULT NULL,
+  `description` text DEFAULT NULL,
+  `image` varchar(500) DEFAULT NULL,
+  `latitude` decimal(10,7) DEFAULT NULL,
+  `longitude` decimal(10,7) DEFAULT NULL,
+  `location_status` enum('pending','verified','not_found','needs_review','approximate') DEFAULT 'pending',
+  `location_source` varchar(100) DEFAULT NULL,
+  `created_at` timestamp NULL DEFAULT current_timestamp(),
+  `updated_at` timestamp NULL DEFAULT current_timestamp() ON UPDATE current_timestamp()
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
 
 -- --------------------------------------------------------
 
@@ -315,6 +337,13 @@ ALTER TABLE `checklist_items`
   ADD KEY `idx_checklist_user` (`user_id`);
 
 --
+-- Indexes for table `destinations`
+--
+ALTER TABLE `destinations`
+  ADD PRIMARY KEY (`id`),
+  ADD UNIQUE KEY `slug` (`slug`);
+
+--
 -- Indexes for table `expenses`
 --
 ALTER TABLE `expenses`
@@ -424,6 +453,12 @@ ALTER TABLE `booking_stops`
 --
 ALTER TABLE `checklist_items`
   MODIFY `id` bigint(20) UNSIGNED NOT NULL AUTO_INCREMENT;
+
+--
+-- AUTO_INCREMENT for table `destinations`
+--
+ALTER TABLE `destinations`
+  MODIFY `id` int(11) NOT NULL AUTO_INCREMENT;
 
 --
 -- AUTO_INCREMENT for table `expenses`
@@ -575,6 +610,39 @@ ALTER TABLE `travel_notes`
 --
 ALTER TABLE `user_preferences`
   ADD CONSTRAINT `fk_user_preferences_user` FOREIGN KEY (`user_id`) REFERENCES `users` (`id`) ON DELETE CASCADE;
+CREATE TABLE IF NOT EXISTS `hotel_bookings` (
+  `id` bigint(20) UNSIGNED NOT NULL AUTO_INCREMENT,
+  `user_id` bigint(20) UNSIGNED NOT NULL,
+  `booking_reference` varchar(100) NOT NULL,
+  `trip_booking_ref` varchar(100) DEFAULT NULL,
+  `destination_slug` varchar(190) NOT NULL,
+  `destination_name` varchar(255) NOT NULL,
+  `viewpoint_lat` decimal(10,7) NOT NULL,
+  `viewpoint_lng` decimal(10,7) NOT NULL,
+  `hotel_osm_id` varchar(100) DEFAULT NULL,
+  `hotel_name` varchar(255) NOT NULL,
+  `hotel_lat` decimal(10,7) NOT NULL,
+  `hotel_lng` decimal(10,7) NOT NULL,
+  `distance_from_viewpoint_km` decimal(6,2) DEFAULT NULL,
+  `hotel_details` longtext CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT NULL CHECK (json_valid(`hotel_details`)),
+  `guest_name` varchar(150) NOT NULL,
+  `guest_phone` varchar(30) NOT NULL,
+  `check_in` date NOT NULL,
+  `check_out` date NOT NULL,
+  `nights` int(10) UNSIGNED NOT NULL DEFAULT 1,
+  `rooms` int(10) UNSIGNED NOT NULL DEFAULT 1,
+  `guests` int(10) UNSIGNED NOT NULL DEFAULT 2,
+  `room_type` varchar(80) NOT NULL DEFAULT 'Deluxe',
+  `price_per_night` decimal(10,2) NOT NULL DEFAULT 0.00,
+  `total_amount` decimal(12,2) NOT NULL DEFAULT 0.00,
+  `status` varchar(40) NOT NULL DEFAULT 'confirmed',
+  `created_at` timestamp NULL DEFAULT current_timestamp(),
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uq_hotel_booking_ref` (`booking_reference`),
+  KEY `idx_hotel_bookings_user` (`user_id`),
+  CONSTRAINT `fk_hotel_bookings_user` FOREIGN KEY (`user_id`) REFERENCES `users` (`id`) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
 COMMIT;
 
 /*!40101 SET CHARACTER_SET_CLIENT=@OLD_CHARACTER_SET_CLIENT */;
